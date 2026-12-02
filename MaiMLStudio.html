@@ -16239,7 +16239,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                                 return `
                         <div class="border border-slate-200 dark:border-slate-600 rounded-lg p-4 bg-slate-50/50 dark:bg-slate-700/50 hover:bg-white dark:hover:bg-slate-700 hover:shadow-sm transition-all group">
                             <div class="flex justify-between items-start mb-3">
-                                <div class="flex items-center gap-3 flex-1">
+                                <div class="flex items-center gap-3 flex-1 min-w-0">
                                     <span class="px-2 py-1 rounded text-xs font-bold uppercase tracking-wider ${t.type === "material"
                                         ? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
                                         : t.type === "condition"
@@ -16247,30 +16247,30 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                                             : "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300"
                                     }">${escHtml(t.type)}</span>
                                     
-                                    <div class="flex items-center gap-1 flex-1">
+                                    <div class="flex items-center gap-2 flex-1 min-w-0">
                                         <label class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">UUID</label>
                                         <input type="text" id="template-uuid-${globalTIdx}" value="${escHtml(t.uuid || '')}" 
                                             onchange="updateTemplateUUID(${globalTIdx}, this.value)" 
                                             placeholder="Auto-generated UUID" 
-                                            class="flex-1 px-2 py-1 text-xs font-mono border border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-800 dark:text-white focus:ring-1 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none" ${isProxy ? "disabled" : ""}>
+                                            class="flex-1 min-w-0 px-2 py-1 text-xs font-mono border border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-800 dark:text-white focus:ring-1 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none" ${isProxy ? "disabled" : ""}>
                                         ${!isProxy
                                         ? `
                                         <button onclick="generateTemplateUUID(${globalTIdx})"
-                                            class="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded transition-colors"
+                                            class="shrink-0 p-2 border border-slate-200 dark:border-slate-600 rounded-lg transition-colors text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                             title="Regenerate UUID">
-                                            <i class="ph ph-arrows-clockwise text-sm"></i>
+                                            <i class="ph ph-arrows-clockwise text-lg"></i>
                                         </button>
                                         <button onclick="showTemplateUuidQR(${globalTIdx})"
-                                            class="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded transition-colors"
+                                            class="shrink-0 p-2 border border-slate-200 dark:border-slate-600 rounded-lg transition-colors text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                             title="Show UUID QR code">
-                                            <i class="ph ph-qr-code text-sm"></i>
+                                            <i class="ph ph-qr-code text-lg"></i>
                                         </button>`
                                         : ""
                                     }
                                     </div>
                                 </div>
 
-                                <div class="flex items-center gap-3">
+                                <div class="flex items-center gap-3 ml-3 shrink-0">
                                     ${!isProxy
                                         ? `
                                     <label class="flex items-center gap-2.5 px-3 py-2 bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 rounded-lg cursor-pointer transition-all shadow-sm hover:shadow active:scale-95 group/btn" title="Reads data from sheet '${escHtml(place.label)}'">
@@ -16293,7 +16293,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                                         </div>
                                     </button>
 
-                                    <button onclick="removeTemplate('${escJsAttr(t.id)}')" class="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition-colors" title="Delete template">
+                                    <button onclick="removeTemplate('${escJsAttr(t.id)}')" class="p-2 border border-slate-200 dark:border-slate-600 rounded-lg transition-colors text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30" title="Delete template">
                                         <i class="ph ph-trash text-lg"></i>
                                     </button>
                                     `
@@ -17255,7 +17255,10 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
             document.getElementById('_uuidQrPngBtn').onclick = () => downloadUuidQrPng(qrWrap, uuid, caption);
             document.getElementById('_uuidQrPrintBtn').onclick = async () => {
                 try {
-                    const dataUrl = await buildQrPngDataUrl(qrWrap, uuid, caption);
+                    // Print the bare (square) QR; UUID/caption are rendered as HTML text
+                    // in the print window. Passing the composite PNG (QR + text, portrait)
+                    // into a fixed square <img> squashed it and looked horizontally stretched.
+                    const dataUrl = getRawQrSrc(qrWrap);
                     printQrWindow(dataUrl, uuid, caption);
                 } catch (e) {
                     showToast("Failed to generate print image", "error");
@@ -17270,6 +17273,14 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
             } catch (e) {
                 showToast("Copy failed", "error");
             }
+        }
+
+        function getRawQrSrc(qrElement) {
+            const canvas = qrElement.querySelector('canvas');
+            if (canvas) return canvas.toDataURL('image/png');
+            const img = qrElement.querySelector('img');
+            if (img && img.src) return img.src;
+            throw new Error('QR image not found');
         }
 
         function buildQrPngDataUrl(qrElement, uuid, caption) {
@@ -17339,7 +17350,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
 <!-- MAIML_PRESERVE_DESC_ANNO --><html><head><title>QR - ${escHtml(uuid)}</title>
                 <style>
                     body { font-family: sans-serif; text-align: center; padding: 20px; }
-                    img { width: 180px; height: 180px; }
+                    img { width: 180px; height: 180px; object-fit: contain; image-rendering: pixelated; }
                     .caption { font-size: 12px; color: #444; margin-top: 8px; }
                     .uuid { font-family: 'Consolas', 'Courier New', monospace; font-size: 11px; word-break: break-all; margin-top: 4px; }
                 </style>
@@ -19153,14 +19164,14 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                                                 class="flex-1 px-2 py-1 text-xs font-mono border border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-800 dark:text-white focus:ring-1 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none ${isProxy ? "opacity-50 cursor-not-allowed bg-slate-100 dark:bg-slate-900" : ""}">
                                                 ${!isProxy
                         ? `<button onclick="generateInstanceUUID(${instIdx})"
-                                                    class="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded transition-colors"
+                                                    class="shrink-0 p-2 border border-slate-200 dark:border-slate-600 rounded-lg transition-colors text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                                     title="Regenerate UUID">
-                                                    <i class="ph ph-arrows-clockwise text-sm"></i>
+                                                    <i class="ph ph-arrows-clockwise text-lg"></i>
                                                 </button>
                                                 <button onclick="showInstanceUuidQR(${instIdx})"
-                                                    class="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded transition-colors"
+                                                    class="shrink-0 p-2 border border-slate-200 dark:border-slate-600 rounded-lg transition-colors text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                                     title="Show UUID QR code">
-                                                    <i class="ph ph-qr-code text-sm"></i>
+                                                    <i class="ph ph-qr-code text-lg"></i>
                                                 </button>`
                         : ""
                     }
