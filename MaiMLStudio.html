@@ -11368,7 +11368,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                                                 text is missing from the result, the preview shows a warning. If a
                                                 structural problem is found, such as a source table not output as a
                                                 <code>[TABLE]</code> block or different values merging into one Place
-                                                with the same name, the AI is asked once to fix it automatically.</p>
+                                                with the same name, the AI is asked once to fix it automatically.
+                                                Two cases are handled without the AI: an amount taken from a
+                                                solution made in an earlier step is kept as a separate property
+                                                (e.g. <code>volumeUsed</code>), and a reagent or condition used
+                                                with different values gets a separate Place (e.g.
+                                                <code>Nitric_Acid_2</code>).
+                                                Several values tested at one step (e.g. <code>10/50/100 mg/L</code>) are stored as
+                                                a List type with the unit, so each number stays readable; a possible fraction
+                                                (<code>2/3 mm</code>) or date is kept as text.</p>
                                             <p><strong>Apply to Canvas
                                                     button (footer):</strong> Adds the
                                                 generated elements to the canvas
@@ -23472,12 +23480,29 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
             return raw && _aiSanitizeNCName(raw) !== raw ? raw : '';
         }
 
-        // "38.8 mM" → float + unit / "5" → int / "5e-4~1e-3 Pa" → range string + unit / text → string
+        // "10/50/100 mg/L": several values tested at one step (prompt rule 7) → the
+        // values, for a List type, so each number and the unit stay readable.
+        // Returns null when "/" may mean something else and the text must stay as
+        // written: a fraction (2/3 mm, 1/1000 s, or any pair without a unit) or a date.
+        function _aiSlashList(value, units) {
+            const v = value.split('/');
+            if (v.length < 2 || !v.every(x => /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(x))) return null;
+            if (v.length === 2 && (!units || (v.every(x => /^\d+$/.test(x)) && +v[0] < +v[1]))) return null;
+            if (!units && /^(\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{4})$/.test(value)) return null;
+            return v;
+        }
+
+        // "38.8 mM" → float + unit / "5" → int / "5e-4~1e-3 Pa" → range string + unit / "0.5/2.5/5 mL" → list + unit / text → string
         function _aiParseParamValue(raw) {
             const s = (raw || '').trim();
             if (!s) return { value: '', units: '', type: 'stringType' };
             const range = s.match(/^([+-]?[\d.]+(?:[eE][+-]?\d+)?(?:\s*[~〜～\-–\/]\s*[+-]?[\d.]+(?:[eE][+-]?\d+)?)+)\s*(.*)$/);
-            if (range) return { value: range[1].replace(/\s+/g, ''), units: range[2].trim(), type: 'stringType' };
+            if (range) {
+                const value = range[1].replace(/\s+/g, ''), units = range[2].trim();
+                const list = _aiSlashList(value, units);
+                return list ? { value: list.join(' '), units, type: list.every(v => /^[+-]?\d+$/.test(v)) ? 'intListType' : 'floatListType' }
+                            : { value, units, type: 'stringType' };
+            }
             const num = s.match(/^([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$/);
             if (num) {
                 const type = /^[+-]?\d+$/.test(num[1]) ? 'intType' : 'floatType';
@@ -23648,6 +23673,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
             const arcSet = new Set();
             const renamed = [];
             const conflicts = [];
+            const separated = [];
             let autoN = 0;
 
             const uniqueLabel = base => {
@@ -23670,7 +23696,11 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
             // used only to resolve a bare "原語" line that has no identifier,
             // and the first Place registered under it wins.
             const descByKey = new Map();
-            const getPlace = io => {
+            // A plain amount: "0.5 mL", "0.5/2.5/5 mL", "1.5 g", "2 mmol"
+            const isAmount = raw => /^[\d.,\/~\s-]+(?:[kmunμ]?L|[kmunμ]?g|[kmunμ]?mol)$/i.test(String(raw).normalize('NFKC').trim());
+            const differs = (a, b) => _aiNormKey(a) !== _aiNormKey(b);
+            // step: the consuming step when io is an [IN:...] line, otherwise null
+            const getPlace = (io, step) => {
                 const parts = _aiSplitBilingualName(io.name);
                 const hasId = parts.labelSrc !== parts.desc;
                 const nameKeys = [...new Set([io.name, parts.labelSrc].map(_aiNormKey).filter(Boolean))];
@@ -23684,11 +23714,37 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                     const bare = placeByKey.get(descKey);
                     if (bare && bare._bare) rec = bare;
                 }
+                // Same name, different values, and not something an earlier step
+                // made (a reagent used in two amounts, a condition used at two
+                // settings): give each set of values its own Place. No chain can
+                // break, because no [OUT:...] line produces this item.
+                let isVariant = false;
+                if (rec && step && !rec._made) {
+                    const clash = r => io.params.find(pr => {
+                        const q = r._props.get(_aiNormKey(pr.key) || pr.key);
+                        return q && differs(q.raw, pr.raw);
+                    });
+                    const c = clash(rec);
+                    if (c) {
+                        const first = rec;
+                        rec = first._variants.find(r => !clash(r));
+                        if (!rec) {
+                            isVariant = true;
+                            const typeBase = io.type.charAt(0).toUpperCase() + io.type.slice(1);
+                            rec = { label: labelFor(io.name, parts, typeBase), description: _aiNodeDesc(parts), type: io.type, _bare: false, _props: new Map(), _tables: [], _variants: [] };
+                            places.push(rec);
+                            first._variants.push(rec);
+                            const kept = first._props.get(_aiNormKey(c.key) || c.key);
+                            separated.push(`${first.label} (${c.key}: ${kept.raw}) / ${rec.label} (${c.key}: ${c.raw})`);
+                        }
+                        nameKeys.length = 0;   // the name itself keeps pointing to the first Place
+                    }
+                }
                 if (!rec) {
                     const typeBase = io.type.charAt(0).toUpperCase() + io.type.slice(1);
-                    rec = { label: labelFor(io.name, parts, typeBase), description: _aiNodeDesc(parts), type: io.type, _bare: !hasId, _props: new Map(), _tables: [] };
+                    rec = { label: labelFor(io.name, parts, typeBase), description: _aiNodeDesc(parts), type: io.type, _bare: !hasId, _props: new Map(), _tables: [], _variants: [] };
                     places.push(rec);
-                } else if (rec._bare && hasId) {
+                } else if (!isVariant && rec._bare && hasId) {
                     rec._bare = false;
                 }
                 nameKeys.forEach(k => placeByKey.set(k, rec));
@@ -23700,7 +23756,17 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                     // Same name = same Place, so a second value for the same key
                     // would be silently dropped (e.g. rough 6 kV / finish 4 kV
                     // both named "Polishing_Condition"). Record it as a conflict.
-                    else if (_aiNormKey(prev.raw) !== _aiNormKey(pr.raw)) {
+                    else if (differs(prev.raw, pr.raw)) {
+                        // "Make 50 mL of X" then "take 0.5 mL of X" is not a
+                        // contradiction. Keep the amount taken as its own param on
+                        // the same Place; renaming the Place would cut the chain.
+                        if (step && rec._made && isAmount(prev.raw) && isAmount(pr.raw)) {
+                            let n = 1, k;
+                            do { k = `${pr.key}Used${n > 1 ? '_' + n : ''}`; n++; } while (rec._props.has(_aiNormKey(k)));
+                            rec._props.set(_aiNormKey(k), { key: k, raw: pr.raw, desc: `${pr.key} used in ${step.name}` });
+                            separated.push(`${rec.label} (${pr.key}: ${prev.raw}, ${k}: ${pr.raw})`);
+                            return;
+                        }
                         conflicts.push({ name: io.name, key: pr.key, kept: prev.raw, dropped: pr.raw });
                     }
                 });
@@ -23722,8 +23788,12 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                 const parts = _aiSplitBilingualName(step.name);
                 const tLabel = labelFor(step.name, parts, 'Step');
                 transitions.push({ label: tLabel, description: _aiNodeDesc(parts) });
-                step.ins.forEach(io => pushArc(getPlace(io).label, tLabel));
-                step.outs.forEach(io => pushArc(tLabel, getPlace(io).label));
+                step.ins.forEach(io => pushArc(getPlace(io, step).label, tLabel));
+                step.outs.forEach(io => {
+                    const rec = getPlace(io, null);
+                    rec._made = true;
+                    pushArc(tLabel, rec.label);
+                });
             });
 
             if (genTemplates) {
@@ -23738,7 +23808,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                         while (usedKeys.has(key)) key = `${base}_${i++}`;
                         usedKeys.add(key);
                         if (/[^\x00-\x7F]/.test(pr.key)) renamed.push(`${pr.key} → ${key}`);
-                        return absorbIllegalUnits({ key, type: pv.type, units: pv.units, description: pr.key, value: pv.value });
+                        return absorbIllegalUnits({ key, type: pv.type, units: pv.units, description: pr.desc || pr.key, value: pv.value });
                     });
                     p._tables.forEach(t => properties.push(_aiTableToProperty(t, usedKeys, renamed)));
                     // 括弧内の説明は <place><description> に出力する。以前は説明の
@@ -23752,6 +23822,7 @@ ${isArcSrc ? `<rect x="${t.x - 21}" y="${ty2 - 31}" width="42" height="62" fill=
                 transitions, arcs, templates,
                 renamed: [...new Set(renamed)],
                 conflicts,
+                separated,
             };
         }
 
@@ -24991,9 +25062,13 @@ Strict rules:
                     lines.push(`  [${t.type}] ${t.place}: ${t.properties.map(p => {
                         const cols = p.children?.contents;
                         if (cols) return `${p.key} = table ${cols[0] ? cols[0].value.split(' ').length : 0} rows × ${cols.length} cols (${cols.map(c => c.key + (c.units ? ' ' + c.units : '')).join(', ')})`;
-                        return p.key + (p.value ? `=${p.value}${p.units ? ' ' + p.units : ''}` : '');
+                        const shown = /ListType$/.test(p.type || '') ? `[${p.value.split(' ').join(', ')}]` : p.value;
+                        return p.key + (p.value ? `=${shown}${p.units ? ' ' + p.units : ''}` : '');
                     }).join(', ')}`);
                 });
+            }
+            if (compiled.separated.length > 0) {
+                lines.push(`ℹ️ ${compiled.separated.length} same-name item(s) with different values kept separately: ${compiled.separated.join('; ')}`);
             }
             v.issues.forEach(s => lines.push(`❌ ${s}`));
             v.notes.forEach(s => lines.push(`⚠️ ${s}`));
